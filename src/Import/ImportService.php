@@ -17,6 +17,17 @@ final readonly class ImportService
 {
     private const BATCH_SIZE = 1000;
 
+    private const ROLE_CODES = [
+        'student' => 1,
+        'teacher' => 2,
+        'assistant' => 3,
+    ];
+
+    private const SHIFT_ROLE = 40;
+    private const MASK_TS = (1 << 40) - 1;
+    private const FLAG_CONFLICT = 1 << 42;
+    private const FLAG_SEEN = 1 << 43;
+
     public function __construct(
         private CsvReader $csvReader,
         private RowValidator $validator,
@@ -30,8 +41,11 @@ final readonly class ImportService
      */
     public function process(string $filePath, bool $dryRun): Generator
     {
-        // Pass 1: Compact index of valid keys to detect file-wide role conflicts
-        // Format: binary xxh128 key => ['role' => string, 'conflict' => bool]
+        // Pass 1: Single flat map [16-byte xxh128 key => packed 64-bit int]
+        // Bits 0..39: first valid row's Unix timestamp
+        // Bits 40..41: first valid row's role code (1..3)
+        // Bit 42: role_conflict_in_file flag
+        // Bit 43: already yielded first winner in Pass 2
         $fileIndex = [];
 
         foreach ($this->csvReader->read($filePath) as [$line, $rawRow]) {
@@ -42,17 +56,21 @@ final readonly class ImportService
 
             $row = $validation->row;
             $binKey = hash('xxh128', $row->naturalKey(), true);
+            $roleCode = self::ROLE_CODES[$row->role] ?? 0;
+            $tsBits = $row->sourceUpdatedAtUtc->getTimestamp() & self::MASK_TS;
 
             if (!isset($fileIndex[$binKey])) {
-                $fileIndex[$binKey] = ['role' => $row->role, 'conflict' => false];
-            } elseif ($fileIndex[$binKey]['role'] !== $row->role) {
-                $fileIndex[$binKey]['conflict'] = true;
+                $fileIndex[$binKey] = ($roleCode << self::SHIFT_ROLE) | $tsBits;
+            } else {
+                $existingRole = ($fileIndex[$binKey] >> self::SHIFT_ROLE) & 0b11;
+                if ($existingRole !== $roleCode) {
+                    $fileIndex[$binKey] |= self::FLAG_CONFLICT;
+                }
             }
         }
 
         // Pass 2: Stream validation, file-level deduplication, DB diffing, and optional batch writes
-        $seenWinnerTs = []; // binary xxh128 key => int unix timestamp of first valid row
-        $pendingChunk = []; // list of ['line' => int, 'raw' => array, 'row' => NormalizedRow]
+        $pendingChunk = [];
 
         if (!$dryRun) {
             $this->repository->beginTransactionWithLock();
@@ -73,9 +91,10 @@ final readonly class ImportService
 
                 $row = $validation->row;
                 $binKey = hash('xxh128', $row->naturalKey(), true);
+                $meta = $fileIndex[$binKey];
 
                 // Quarantine all rows for a (email, course_code) pair with conflicting roles
-                if (($fileIndex[$binKey]['conflict'] ?? false) === true) {
+                if (($meta & self::FLAG_CONFLICT) !== 0) {
                     yield new RowOutcome(
                         line: $line,
                         action: Action::Conflict,
@@ -86,10 +105,10 @@ final readonly class ImportService
                     continue;
                 }
 
-                $rowTs = $row->sourceUpdatedAtUtc->getTimestamp();
-
-                if (isset($seenWinnerTs[$binKey])) {
-                    $firstTs = $seenWinnerTs[$binKey];
+                // First valid row already processed -> skip subsequent rows for this key
+                if (($meta & self::FLAG_SEEN) !== 0) {
+                    $firstTs = $meta & self::MASK_TS;
+                    $rowTs = $row->sourceUpdatedAtUtc->getTimestamp() & self::MASK_TS;
                     $reason = $rowTs < $firstTs ? Reason::StaleSource : Reason::DuplicateInFile;
 
                     yield new RowOutcome(
@@ -102,7 +121,7 @@ final readonly class ImportService
                     continue;
                 }
 
-                $seenWinnerTs[$binKey] = $rowTs;
+                $fileIndex[$binKey] = $meta | self::FLAG_SEEN;
                 $pendingChunk[] = ['line' => $line, 'raw' => $rawRow, 'row' => $row];
 
                 if (count($pendingChunk) >= self::BATCH_SIZE) {
