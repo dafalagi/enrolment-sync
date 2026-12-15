@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import './App.css';
 
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
@@ -46,7 +46,7 @@ export function App() {
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleUpload = async (e: FormEvent) => {
+  const handleUpload = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!file) {
       setError('Please select a CSV file first.');
