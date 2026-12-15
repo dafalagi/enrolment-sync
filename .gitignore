@@ -11,3 +11,7 @@
 .DS_Store
 Thumbs.db
 .idea/
+
+# Temporary uploaded CSVs / runtime cache
+/storage/*
+!/storage/.gitkeep
