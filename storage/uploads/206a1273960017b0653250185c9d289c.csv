@@ -1,0 +1,4 @@
+email,first_name,last_name,course_code,role,starts_at,ends_at,status,source_updated_at,line,action,reason
+john@example.com@example.com,Mei,Doe,MATH200,assistant,2026-03-27T09:00:00,2026-11-27T17:00:00,active,2026-02-27T08:00:00,5,skip,invalid_email
+user15@example.com,John,Doe,ENG120,assistant,2026-03-14T09:00:00,2026-11-14T17:00:00,suspended,2026-02-14T08:00:00,15,conflict,role_conflict_in_file
+USER15@EXAMPLE.COM,Wiremu,Garcia,ENG120,teacher,2026-03-11T09:00:00,2026-11-11T17:00:00,active,2026-02-11T08:00:00,16,conflict,role_conflict_in_file
