@@ -10,13 +10,13 @@ final class Database
 {
     public static function connect(): PDO
     {
-        self::loadDotEnv(__DIR__ . '/../.env');
+        $dotEnv = self::parseDotEnv(__DIR__ . '/../.env');
 
-        $host = getenv('DB_HOST') ?: '127.0.0.1';
-        $port = getenv('DB_PORT') ?: '5432';
-        $name = getenv('DB_NAME') ?: 'sync';
-        $user = getenv('DB_USER') ?: 'sync';
-        $pass = getenv('DB_PASSWORD') ?: 'sync';
+        $host = self::env('DB_HOST', $dotEnv, '127.0.0.1');
+        $port = self::env('DB_PORT', $dotEnv, '5432');
+        $name = self::env('DB_NAME', $dotEnv, 'sync');
+        $user = self::env('DB_USER', $dotEnv, 'sync');
+        $pass = self::env('DB_PASSWORD', $dotEnv, 'sync');
 
         $dsn = sprintf('pgsql:host=%s;port=%s;dbname=%s', $host, $port, $name);
 
@@ -26,22 +26,38 @@ final class Database
         ]);
     }
 
-    private static function loadDotEnv(string $path): void
+    /**
+     * @param array<string, string> $dotEnv
+     */
+    private static function env(string $key, array $dotEnv, string $default): string
     {
-        if (!is_file($path)) {
-            return;
+        $val = getenv($key);
+        if ($val !== false && $val !== '') {
+            return $val;
         }
 
+        return $dotEnv[$key] ?? $default;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function parseDotEnv(string $path): array
+    {
+        if (!is_file($path)) {
+            return [];
+        }
+
+        $vars = [];
         foreach (file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
             $line = trim($line);
             if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
                 continue;
             }
             [$key, $val] = explode('=', $line, 2);
-            $key = trim($key);
-            if (getenv($key) === false) {
-                putenv(sprintf('%s=%s', $key, trim($val)));
-            }
+            $vars[trim($key)] = trim($val);
         }
+
+        return $vars;
     }
 }
