@@ -6,10 +6,15 @@ declare(strict_types=1);
 require __DIR__ . '/../vendor/autoload.php';
 
 use App\Database;
+use App\Domain\RowValidator;
+use App\Import\CsvReader;
+use App\Import\ImportService;
+use App\Persistence\EnrolmentRepository;
 use App\Persistence\SchemaManager;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
 $app = new Application('Enrolment Sync', '1.0.0');
@@ -20,6 +25,75 @@ $app->register('create-schema')
         $pdo = Database::connect();
         (new SchemaManager($pdo))->createSchema();
         $output->writeln('Schema ready.');
+        return Command::SUCCESS;
+    });
+
+$app->register('import')
+    ->setDescription('Import or preview an enrolment CSV file')
+    ->addOption('file', null, InputOption::VALUE_REQUIRED, 'Path to the CSV file')
+    ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Preview changes without mutating the database')
+    ->addOption('format', null, InputOption::VALUE_REQUIRED, 'Output format: json or text', 'text')
+    ->setCode(function (InputInterface $input, OutputInterface $output): int {
+        $file = (string) ($input->getOption('file') ?? '');
+        $dryRun = (bool) $input->getOption('dry-run');
+        $format = strtolower((string) ($input->getOption('format') ?? 'text'));
+
+        if ($file === '' || !is_file($file)) {
+            $output->writeln('<error>A valid --file path is required.</error>');
+            return Command::FAILURE;
+        }
+
+        if (!in_array($format, ['json', 'text'], true)) {
+            $output->writeln('<error>Invalid --format. Expected json or text.</error>');
+            return Command::FAILURE;
+        }
+
+        $pdo = Database::connect();
+        (new SchemaManager($pdo))->createSchema();
+
+        $service = new ImportService(
+            new CsvReader(),
+            new RowValidator(),
+            new EnrolmentRepository($pdo),
+        );
+
+        if ($format === 'json') {
+            $output->write('{"rows":[');
+            $first = true;
+            foreach ($service->process($file, $dryRun) as $outcome) {
+                if (!$first) {
+                    $output->write(',');
+                }
+                $first = false;
+                $output->write(json_encode($outcome->toCliArray(), JSON_THROW_ON_ERROR));
+            }
+            $output->writeln(']}');
+            return Command::SUCCESS;
+        }
+
+        $counts = [
+            'create' => 0,
+            'update' => 0,
+            'unchanged' => 0,
+            'skip' => 0,
+            'conflict' => 0,
+        ];
+
+        foreach ($service->process($file, $dryRun) as $outcome) {
+            $counts[$outcome->action->value]++;
+        }
+
+        $mode = $dryRun ? 'DRY RUN' : 'APPLIED';
+        $output->writeln(sprintf(
+            '[%s] create=%d update=%d unchanged=%d skip=%d conflict=%d',
+            $mode,
+            $counts['create'],
+            $counts['update'],
+            $counts['unchanged'],
+            $counts['skip'],
+            $counts['conflict'],
+        ));
+
         return Command::SUCCESS;
     });
 
