@@ -112,6 +112,28 @@ final class ImportServiceIntegrationTest extends TestCase
         self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM enrolments')->fetchColumn());
     }
 
+    public function testProcesses200kRowsWithin128MbMemoryLimit(): void
+    {
+        $fp = fopen($this->tempFile, 'wb');
+        self::assertNotFalse($fp);
+        fputcsv($fp, ['email', 'first_name', 'last_name', 'course_code', 'role', 'starts_at', 'ends_at', 'status', 'source_updated_at'], ',', '"', '\\');
+        for ($i = 1; $i <= 200_000; $i++) {
+            fputcsv($fp, ["user{$i}@example.com", 'First', 'Last', 'CS101', 'student', '', '', 'active', '2026-07-15 09:00:00'], ',', '"', '\\');
+        }
+        fclose($fp);
+
+        $beforeBytes = memory_get_usage(true);
+        $count = 0;
+        foreach ($this->service->process($this->tempFile, true) as $outcome) {
+            $count++;
+        }
+        $afterBytes = memory_get_usage(true);
+
+        self::assertSame(200_000, $count);
+        // Previously exceeded 128 MB (~134 MB); bit-packed index keeps overhead under 50 MB
+        self::assertLessThan(50 * 1024 * 1024, $afterBytes - $beforeBytes);
+    }
+
     /**
      * @param array<int, array<int, string>> $rows
      */
